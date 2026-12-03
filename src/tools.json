@@ -1,0 +1,342 @@
+[
+  {
+    "name": "ollama_summarize",
+    "description": "Summarize local files, logs, or text using the Ollama model (256k context, think=false by default). Supports line ranges, regex log filtering, tailing, and session_id KV-cache reuse.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Raw text, command logs, or search results to summarize."
+        },
+        "file_paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Local file paths to read and summarize directly (deterministically sorted for KV-cache reuse). Supports optional :start-end or #Lstart-Lend suffixes."
+        },
+        "start_line": {
+          "type": "integer",
+          "description": "Optional 1-based inclusive start line applied to file_paths without inline range suffixes."
+        },
+        "end_line": {
+          "type": "integer",
+          "description": "Optional 1-based inclusive end line applied to file_paths without inline range suffixes."
+        },
+        "filter_pattern": {
+          "type": "string",
+          "description": "Optional regex pattern (via rg/grep) to filter input text or file lines before summarizing."
+        },
+        "tail_lines": {
+          "type": "integer",
+          "description": "Optional limit keeping only the last N lines (after filter_pattern, if set) for large build/test logs."
+        },
+        "focus": {
+          "type": "string",
+          "description": "Questions or details the summary should focus on (placed at the end of the prompt to preserve file KV cache)."
+        },
+        "think": {
+          "type": "boolean",
+          "description": "Enable/disable model thinking (defaults to false for fast summarization)."
+        },
+        "num_predict": {
+          "type": "integer",
+          "description": "Optional maximum number of output tokens to generate."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Optional session identifier to retain loaded files/messages in memory for multi-turn follow-ups."
+        },
+        "reset_session": {
+          "type": "boolean",
+          "description": "Clear any existing history for session_id before running this call."
+        },
+        "model": {
+          "type": "string",
+          "description": "Optional Ollama model override."
+        }
+      }
+    }
+  },
+  {
+    "name": "ollama_generate_snippet",
+    "description": "Generate focused code snippets, functions, unit tests, boilerplate, or docstrings (>=20 lines) using the Ollama model.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "specification": {
+          "type": "string",
+          "description": "Detailed specification of the code or tests to generate."
+        },
+        "language": {
+          "type": "string",
+          "description": "Target programming language or format (e.g., rust, python, ts, sql)."
+        },
+        "context": {
+          "type": "string",
+          "description": "Optional surrounding code, types, or constraints (placed prefix-first for KV-cache reuse)."
+        },
+        "think": {
+          "type": "boolean",
+          "description": "Optional override to enable or disable model thinking."
+        },
+        "num_predict": {
+          "type": "integer",
+          "description": "Optional maximum number of output tokens to generate."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Optional session identifier for multi-turn refinement."
+        },
+        "reset_session": {
+          "type": "boolean",
+          "description": "Clear any existing history for session_id before running this call."
+        },
+        "model": {
+          "type": "string",
+          "description": "Optional Ollama model override."
+        }
+      },
+      "required": [
+        "specification"
+      ]
+    }
+  },
+  {
+    "name": "ollama_draft_edit",
+    "description": "Draft a targeted code replacement or unified diff for a file slice or inline code block. Supports format='edit_file_json' returning {\"target\", \"replacement\"} ready for edit_file.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instruction": {
+          "type": "string",
+          "description": "Exact edit instruction to apply."
+        },
+        "file_path": {
+          "type": "string",
+          "description": "Local file path to read as input (shares KV-cache prefix with ollama_summarize when unsliced). Optional when continuing an existing session_id."
+        },
+        "start_line": {
+          "type": "integer",
+          "description": "Optional 1-based inclusive start line when reading file_path."
+        },
+        "end_line": {
+          "type": "integer",
+          "description": "Optional 1-based inclusive end line when reading file_path."
+        },
+        "code": {
+          "type": "string",
+          "description": "Optional inline code excerpt (used if file_path is omitted)."
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "text",
+            "edit_file_json"
+          ],
+          "description": "Output format: 'text' (default block/diff) or 'edit_file_json' (grammar-constrained {\"target\": \"...\", \"replacement\": \"...\"})."
+        },
+        "think": {
+          "type": "boolean",
+          "description": "Enable/disable model thinking (defaults to false for fast edit drafting)."
+        },
+        "num_predict": {
+          "type": "integer",
+          "description": "Optional maximum number of output tokens to generate."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Optional session identifier to reuse files already loaded in an earlier turn."
+        },
+        "reset_session": {
+          "type": "boolean",
+          "description": "Clear any existing history for session_id before running this call."
+        },
+        "model": {
+          "type": "string",
+          "description": "Optional Ollama model override."
+        }
+      },
+      "required": [
+        "instruction"
+      ]
+    }
+  },
+  {
+    "name": "ollama_review_diff",
+    "description": "Review a provided diff or run git diff locally to check for bugs, edge cases, missed call sites, duplicated logic, or whitespace/indentation issues.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "diff": {
+          "type": "string",
+          "description": "Optional raw unified diff text. If omitted, runs git diff in repo_path."
+        },
+        "repo_path": {
+          "type": "string",
+          "description": "Repository directory in which to run git diff when diff is omitted (defaults to '.')."
+        },
+        "git_args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional extra arguments for git diff (e.g., ['--staged'] or ['HEAD~1', '--', 'src/'])."
+        },
+        "focus": {
+          "type": "string",
+          "description": "Specific review criteria (defaults to bugs, edge cases, missed call sites, duplicated logic, whitespace/tabs consistency)."
+        },
+        "think": {
+          "type": "boolean",
+          "description": "Enable/disable model thinking (defaults to false for fast diff checks)."
+        },
+        "num_predict": {
+          "type": "integer",
+          "description": "Optional maximum number of output tokens to generate."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Optional session identifier for follow-up questions on the reviewed diff."
+        },
+        "reset_session": {
+          "type": "boolean",
+          "description": "Clear any existing history for session_id before running this call."
+        },
+        "model": {
+          "type": "string",
+          "description": "Optional Ollama model override."
+        }
+      }
+    }
+  },
+  {
+    "name": "ollama_search_summarize",
+    "description": "Run local ripgrep/grep across paths and summarize matches with exact file:line citations in a single turn.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "description": "Regex or literal search pattern passed to rg/grep."
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Files or directories to search (defaults to ['.'])."
+        },
+        "glob": {
+          "type": "string",
+          "description": "Optional file glob filter for ripgrep (e.g., '*.rs' or '!target/**')."
+        },
+        "fixed_strings": {
+          "type": "boolean",
+          "description": "Treat pattern as a literal string (-F) instead of a regular expression."
+        },
+        "context_lines": {
+          "type": "integer",
+          "description": "Optional number of surrounding context lines (-C) per match (defaults to 2)."
+        },
+        "focus": {
+          "type": "string",
+          "description": "What question or architecture detail to extract from the search matches."
+        },
+        "think": {
+          "type": "boolean",
+          "description": "Enable/disable model thinking (defaults to false for fast search triage)."
+        },
+        "num_predict": {
+          "type": "integer",
+          "description": "Optional maximum number of output tokens to generate."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Optional session identifier for follow-up queries on the search results."
+        },
+        "reset_session": {
+          "type": "boolean",
+          "description": "Clear any existing history for session_id before running this call."
+        },
+        "model": {
+          "type": "string",
+          "description": "Optional Ollama model override."
+        }
+      },
+      "required": [
+        "pattern"
+      ]
+    }
+  },
+  {
+    "name": "ollama_chat",
+    "description": "Run an arbitrary low-level prompt or session follow-up on the configured Ollama model.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "description": "User prompt for Ollama."
+        },
+        "system_prompt": {
+          "type": "string",
+          "description": "Optional custom system prompt (omit to share the default static KV-cache system prefix)."
+        },
+        "temperature": {
+          "type": "number",
+          "description": "Optional sampling temperature."
+        },
+        "think": {
+          "type": "boolean",
+          "description": "Optional override to enable or disable model thinking."
+        },
+        "num_predict": {
+          "type": "integer",
+          "description": "Optional maximum number of output tokens to generate."
+        },
+        "session_id": {
+          "type": "string",
+          "description": "Optional session identifier for multi-turn conversations."
+        },
+        "reset_session": {
+          "type": "boolean",
+          "description": "Clear any existing history for session_id before running this call."
+        },
+        "model": {
+          "type": "string",
+          "description": "Optional Ollama model override."
+        }
+      },
+      "required": [
+        "prompt"
+      ]
+    }
+  },
+  {
+    "name": "ollama_preload_model",
+    "description": "Load or warm up an Ollama model at the configured or requested context size (default 256k / 262144) and synchronize runtime num_ctx.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "Optional Ollama model override."
+        },
+        "num_ctx": {
+          "type": "integer",
+          "description": "Optional context window size override (updates active num_ctx for subsequent calls)."
+        }
+      }
+    }
+  },
+  {
+    "name": "ollama_list_models",
+    "description": "List models available on the configured Ollama server (/api/tags) along with active num_ctx.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  }
+]

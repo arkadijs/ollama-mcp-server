@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "ollama": {
+      "command": "/path/to/ollama-mcp-server/target/release/ollama-mcp-server",
+      "args": [],
+      "env": {
+        "OLLAMA_BASE_URL": "https://ollama.example.com",
+        "OLLAMA_TOKEN_FILE": "/path/to/ollama.token",
+        "OLLAMA_MODEL": "gemma4:26b",
+        "OLLAMA_NUM_CTX": "262144",
+        "OLLAMA_MAX_FILE_BYTES": "250000",
+        "OLLAMA_KEEP_ALIVE": "48h",
+        "OLLAMA_PRELOAD": "1"
+      }
+    }
+  }
+}

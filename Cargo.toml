@@ -1,0 +1,16 @@
+[package]
+name = "ollama-mcp-server"
+version = "0.1.0"
+edition = "2024"
+description = "Stdio MCP server routing low-level coding tasks to a local or self-hosted Ollama model"
+license = "BSD-2-Clause"
+publish = false
+
+[dependencies]
+anyhow = "1"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", features = ["user"] }
