@@ -10,7 +10,16 @@ cargo build --release
 
 ## Configure MCP (`~/.gemini/config/mcp_config.json`)
 
-Merge [mcp_config.example.json](./mcp_config.example.json) into `~/.gemini/config/mcp_config.json` (`OLLAMA_BASE_URL` defaults to `http://localhost:11434` and `OLLAMA_TOKEN_FILE` is optional—only set it if your Ollama endpoint requires an `Authorization` header):
+Merge [mcp_config.example.json](./mcp_config.example.json) into `~/.gemini/config/mcp_config.json` (`OLLAMA_BASE_URL` defaults to `http://localhost:11434`).
+
+If your Ollama endpoint requires an `Authorization` header, choose one of:
+
+- **OS Keyring (recommended on desktop Linux/GNOME, macOS, Windows)**: store the token once with:
+  ```sh
+  ./target/release/ollama-mcp-server --set-token
+  ```
+  and set `"OLLAMA_TOKEN_KEYRING": "1"` (or `"<service>:<user>"` for a custom slot; default is `ollama-mcp-server:default`). On Linux this uses the Freedesktop Secret Service (GNOME Keyring) over the user D-Bus session (`DBUS_SESSION_BUS_ADDRESS`, unlocked login keyring).
+- **Token file (recommended for headless SSH/servers)**: set `"OLLAMA_TOKEN_FILE": "/path/to/ollama.token"`. If both are set, `OLLAMA_TOKEN_FILE` takes precedence.
 
 ```json
 {
@@ -20,7 +29,7 @@ Merge [mcp_config.example.json](./mcp_config.example.json) into `~/.gemini/confi
       "args": [],
       "env": {
         "OLLAMA_BASE_URL": "https://ollama.example.com",
-        "OLLAMA_TOKEN_FILE": "/path/to/ollama.token",
+        "OLLAMA_TOKEN_KEYRING": "1",
         "OLLAMA_MODEL": "gemma4:26b",
         "OLLAMA_NUM_CTX": "262144",
         "OLLAMA_MAX_FILE_BYTES": "250000",

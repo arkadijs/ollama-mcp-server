@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use keyring::Entry;
 use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue};
 use serde_json::{Value, json};
@@ -17,13 +18,22 @@ pub const DEFAULT_NUM_CTX: u64 = 262_144;
 pub const DEFAULT_KEEP_ALIVE: &str = "48h";
 pub const DEFAULT_TIMEOUT: u64 = 600;
 pub const DEFAULT_MAX_FILE_BYTES: usize = 250_000;
+pub const DEFAULT_KEYRING_SERVICE: &str = "ollama-mcp-server";
+pub const DEFAULT_KEYRING_USER: &str = "default";
 
 const MAX_SESSIONS: usize = 32;
 const MAX_SESSION_MESSAGES: usize = 32;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyringSpec {
+    pub service: String,
+    pub user: String,
+}
+
 pub struct Config {
     base_url: String,
     token_file: Option<PathBuf>,
+    keyring: Option<KeyringSpec>,
     pub model: String,
     pub num_ctx: u64,
     pub keep_alive: Value,
@@ -129,6 +139,7 @@ impl SessionStore {
 pub struct Ollama {
     pub config: Config,
     active_num_ctx: AtomicU64,
+    cached_keyring_auth: Mutex<Option<HeaderValue>>,
     sessions: Mutex<SessionStore>,
     client: Client,
 }
@@ -150,6 +161,85 @@ fn token_file() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+pub fn parse_keyring_spec(raw: &str) -> Result<Option<KeyringSpec>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "0" | "false" | "no"
+        )
+    {
+        return Ok(None);
+    }
+    if matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes"
+    ) {
+        return Ok(Some(KeyringSpec {
+            service: DEFAULT_KEYRING_SERVICE.to_owned(),
+            user: DEFAULT_KEYRING_USER.to_owned(),
+        }));
+    }
+    let Some((service, user)) = trimmed.split_once(':') else {
+        bail!("OLLAMA_TOKEN_KEYRING must be '1', '0', or '<service>:<user>'");
+    };
+    let (service, user) = (service.trim(), user.trim());
+    if service.is_empty() || user.is_empty() {
+        bail!("OLLAMA_TOKEN_KEYRING '<service>:<user>' must have non-empty service and user");
+    }
+    Ok(Some(KeyringSpec {
+        service: service.to_owned(),
+        user: user.to_owned(),
+    }))
+}
+
+fn keyring_entry(spec: &KeyringSpec) -> Result<Entry> {
+    Entry::new(&spec.service, &spec.user).map_err(|err| {
+        if matches!(err, keyring::Error::NoDefaultStore) {
+            if let Err(store_err) = Entry::store_status() {
+                return anyhow::anyhow!(
+                    "Keyring store unavailable ({store_err}). Ensure a Secret Service (GNOME Keyring) D-Bus session is running."
+                );
+            }
+        }
+        anyhow::Error::new(err)
+            .context(format!("Opening keyring entry '{}:{}'", spec.service, spec.user))
+    })
+}
+
+pub fn store_token_in_keyring(spec: &KeyringSpec, token: &str) -> Result<()> {
+    let token = token.trim();
+    if token.is_empty() {
+        bail!("Ollama token is empty");
+    }
+    HeaderValue::from_str(token).context("Invalid Ollama Authorization header value")?;
+    let entry = keyring_entry(spec)?;
+    entry
+        .set_password(token)
+        .with_context(|| format!("Storing Ollama token in keyring '{}:{}'", spec.service, spec.user))
+}
+
+fn load_token_from_keyring(spec: &KeyringSpec) -> Result<String> {
+    let entry = keyring_entry(spec)?;
+    let token = entry
+        .get_password()
+        .with_context(|| {
+            format!(
+                "Reading Ollama token from keyring '{}:{}' (store it with `ollama-mcp-server --set-token`)",
+                spec.service, spec.user
+            )
+        })?;
+    let trimmed = token.trim().to_owned();
+    if trimmed.is_empty() {
+        bail!(
+            "Ollama token in keyring '{}:{}' is empty",
+            spec.service,
+            spec.user
+        );
+    }
+    Ok(trimmed)
+}
+
 impl Ollama {
     pub fn from_env() -> Result<Self> {
         let keep_alive = setting("OLLAMA_KEEP_ALIVE", DEFAULT_KEEP_ALIVE);
@@ -165,11 +255,19 @@ impl Ollama {
         )?)
         .context("OLLAMA_MAX_FILE_BYTES overflows usize")?;
 
+        let keyring = env::var("OLLAMA_TOKEN_KEYRING")
+            .ok()
+            .as_deref()
+            .map(parse_keyring_spec)
+            .transpose()?
+            .flatten();
+
         let config = Config {
             base_url: setting("OLLAMA_BASE_URL", DEFAULT_BASE_URL)
                 .trim_end_matches('/')
                 .to_owned(),
             token_file: token_file(),
+            keyring,
             model: setting("OLLAMA_MODEL", DEFAULT_MODEL),
             num_ctx,
             keep_alive,
@@ -192,6 +290,7 @@ impl Ollama {
         Self {
             config,
             active_num_ctx: AtomicU64::new(num_ctx),
+            cached_keyring_auth: Mutex::new(None),
             sessions: Mutex::new(SessionStore::default()),
             client,
         }
@@ -202,6 +301,7 @@ impl Ollama {
         let config = Config {
             base_url: "http://127.0.0.1:9".to_owned(),
             token_file: None,
+            keyring: None,
             model: DEFAULT_MODEL.to_owned(),
             num_ctx: DEFAULT_NUM_CTX,
             keep_alive: json!(DEFAULT_KEEP_ALIVE),
@@ -252,18 +352,39 @@ impl Ollama {
     }
 
     fn load_auth_header(&self) -> Result<Option<HeaderValue>> {
-        let Some(token_file) = &self.config.token_file else {
+        if let Some(token_file) = &self.config.token_file {
+            let token = fs::read_to_string(token_file)
+                .with_context(|| format!("Reading Ollama token file {}", token_file.display()))?;
+            let token = token.trim();
+            if token.is_empty() {
+                bail!("Ollama token file is empty: {}", token_file.display());
+            }
+            let mut auth =
+                HeaderValue::from_str(token).context("Invalid Ollama Authorization header")?;
+            auth.set_sensitive(true);
+            return Ok(Some(auth));
+        }
+
+        let Some(spec) = &self.config.keyring else {
             return Ok(None);
         };
-        let token = fs::read_to_string(token_file)
-            .with_context(|| format!("Reading Ollama token file {}", token_file.display()))?;
-        let token = token.trim();
-        if token.is_empty() {
-            bail!("Ollama token file is empty: {}", token_file.display());
+        if let Some(cached) = self
+            .cached_keyring_auth
+            .lock()
+            .expect("keyring cache poisoned")
+            .clone()
+        {
+            return Ok(Some(cached));
         }
+
+        let token = load_token_from_keyring(spec)?;
         let mut auth =
-            HeaderValue::from_str(token).context("Invalid Ollama Authorization header")?;
+            HeaderValue::from_str(&token).context("Invalid Ollama Authorization header")?;
         auth.set_sensitive(true);
+        *self
+            .cached_keyring_auth
+            .lock()
+            .expect("keyring cache poisoned") = Some(auth.clone());
         Ok(Some(auth))
     }
 
@@ -431,5 +552,36 @@ mod tests {
         let hdr = ollama.load_auth_header().unwrap().unwrap();
         assert_eq!(hdr.to_str().unwrap(), "secret-key-xyz");
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn parse_keyring_spec_handles_booleans_and_custom_pairs() {
+        assert_eq!(parse_keyring_spec("").unwrap(), None);
+        assert_eq!(parse_keyring_spec("0").unwrap(), None);
+        assert_eq!(parse_keyring_spec("false").unwrap(), None);
+        assert_eq!(
+            parse_keyring_spec("1").unwrap(),
+            Some(KeyringSpec {
+                service: DEFAULT_KEYRING_SERVICE.to_owned(),
+                user: DEFAULT_KEYRING_USER.to_owned(),
+            })
+        );
+        assert_eq!(
+            parse_keyring_spec("true").unwrap(),
+            Some(KeyringSpec {
+                service: DEFAULT_KEYRING_SERVICE.to_owned(),
+                user: DEFAULT_KEYRING_USER.to_owned(),
+            })
+        );
+        assert_eq!(
+            parse_keyring_spec("my-service:spark").unwrap(),
+            Some(KeyringSpec {
+                service: "my-service".to_owned(),
+                user: "spark".to_owned(),
+            })
+        );
+        assert!(parse_keyring_spec("missing-colon").is_err());
+        assert!(parse_keyring_spec(":empty-service").is_err());
+        assert!(parse_keyring_spec("empty-user:").is_err());
     }
 }
